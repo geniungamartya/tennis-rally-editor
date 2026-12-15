@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rally review</title>
+<style>
+  :root { --bg:#14161a; --panel:#1d2026; --line:#2c3038; --text:#e8e9ec; --dim:#8b909a; --accent:#d9f24a; --sel:#4ab3f2; --bad:#f2704a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, system-ui, sans-serif; display:grid; grid-template-columns:1fr 300px; height:100vh; }
+  main { display:flex; flex-direction:column; min-width:0; padding:12px; gap:10px; }
+  video { width:100%; max-height:calc(100vh - 210px); background:#000; border-radius:6px; }
+  #bar { position:relative; height:34px; background:var(--panel); border-radius:6px; cursor:pointer; overflow:hidden; }
+  #bar .r { position:absolute; top:6px; bottom:6px; background:var(--accent); opacity:.55; border-radius:2px; }
+  #bar .r.sel { background:var(--sel); opacity:.95; }
+  #bar #head { position:absolute; top:0; bottom:0; width:2px; background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--dim); }
+  button.primary { background:var(--accent); color:#111; border-color:var(--accent); font-weight:600; }
+  #time { font-variant-numeric:tabular-nums; color:var(--dim); min-width:120px; }
+  #help { color:var(--dim); font-size:12.5px; }
+  kbd { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:0 5px; font:12px ui-monospace, monospace; color:var(--text); }
+  aside { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  aside h2 { font-size:13px; font-weight:600; margin:12px 14px 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  #list { overflow:auto; flex:1; padding:0 8px 8px; }
+  .item { display:grid; grid-template-columns:28px 1fr auto; gap:6px; align-items:center; padding:6px 8px; border-radius:6px; cursor:pointer; font-variant-numeric:tabular-nums; }
+  .item:hover { background:#262a31; }
+  .item.sel { background:#24384a; outline:1px solid var(--sel); }
+  .item .n { color:var(--dim); }
+  .item .d { color:var(--dim); font-size:12px; }
+  #status { padding:10px 14px; border-top:1px solid var(--line); color:var(--dim); font-size:12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <video id="v" src="match.mp4" preload="auto" controls></video>
+  <div id="bar"><div id="head"></div></div>
+  <div class="row">
+    <span id="time">0:00.0</span>
+    <button id="bPlay">▶ Play rally <kbd>P</kbd></button>
+    <button id="bStart">Set start <kbd>I</kbd></button>
+    <button id="bEnd">Set end <kbd>O</kbd></button>
+    <button id="bNew">New rally here <kbd>N</kbd></button>
+    <button id="bDel">Delete <kbd>⌫</kbd></button>
+    <button id="bDone" class="primary">I'm done</button>
+  </div>
+  <div id="help">
+    <kbd>Space</kbd> play/pause · <kbd>←</kbd><kbd>→</kbd> 1 s (<kbd>Shift</kbd> 5 s) · <kbd>,</kbd><kbd>.</kbd> one frame ·
+    <kbd>J</kbd><kbd>K</kbd> previous/next rally · <kbd>I</kbd>/<kbd>O</kbd> set start/end of the selected rally to now ·
+    <kbd>N</kbd> new rally starting now · <kbd>⌫</kbd> delete selected · <kbd>Z</kbd> undo.
+    Start = just before the serve toss (of the serve that is played). End = about 1 s after the ball is dead.
+  </div>
+</main>
+<aside>
+  <h2>Rallies</h2>
+  <div id="list"></div>
+  <div id="status">Loading…</div>
+</aside>
+<script>
+const v = document.getElementById('v'), bar = document.getElementById('bar'), head = document.getElementById('head');
+const list = document.getElementById('list'), statusEl = document.getElementById('status'), timeEl = document.getElementById('time');
+const KEY = 'rally-review-v1';
+let R = [], sel = 0, undo = [], stopAt = null;
+
+const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
+const save = (msg) => { localStorage.setItem(KEY, JSON.stringify({ rallies: R, done: !!window.__done })); statusEl.textContent = msg || `${R.length} rallies · saved`; };
+const snap = () => { undo.push(JSON.stringify(R)); if (undo.length > 50) undo.shift(); };
+const sortR = () => { const cur = R[sel]; R.sort((a, b) => a.s - b.s); sel = Math.max(0, R.indexOf(cur)); };
+
+function render() {
+  bar.querySelectorAll('.r').forEach(e => e.remove());
+  const D = v.duration || 1;
+  R.forEach((r, i) => {
+    const d = document.createElement('div'); d.className = 'r' + (i === sel ? ' sel' : '');
+    d.style.left = (r.s / D * 100) + '%'; d.style.width = Math.max(0.15, (r.e - r.s) / D * 100) + '%';
+    bar.insertBefore(d, head);
+  });
+  list.innerHTML = '';
+  R.forEach((r, i) => {
+    const d = document.createElement('div'); d.className = 'item' + (i === sel ? ' sel' : '');
+    d.innerHTML = `<span class="n">${i + 1}</span><span>${fmt(r.s)} – ${fmt(r.e)}</span><span class="d">${(r.e - r.s).toFixed(1)}s</span>`;
+    d.onclick = () => { select(i); playSel(); };
+    list.appendChild(d);
+  });
+  const it = list.children[sel]; if (it) it.scrollIntoView({ block: 'nearest' });
+}
+function select(i) { if (!R.length) return; sel = Math.max(0, Math.min(R.length - 1, i)); render(); }
+function playSel() { const r = R[sel]; if (!r) return; v.currentTime = r.s; stopAt = r.e; v.play(); }
+function setStart() { const r = R[sel]; if (!r) return; snap(); r.s = +v.currentTime.toFixed(2); if (r.e <= r.s) r.e = r.s + 3; sortR(); render(); save(); }
+function setEnd() { const r = R[sel]; if (!r) return; snap(); r.e = +v.currentTime.toFixed(2); if (r.e <= r.s) r.s = Math.max(0, r.e - 3); render(); save(); }
+function newHere() { snap(); const t = +v.currentTime.toFixed(2); const r = { s: t, e: +(t + 6).toFixed(2) }; R.push(r); R.sort((a, b) => a.s - b.s); sel = R.indexOf(r); render(); save('New rally added – play it, then press O at the end'); }
+function del() { if (!R.length) return; snap(); R.splice(sel, 1); sel = Math.min(sel, R.length - 1); render(); save(); }
+function doUndo() { if (!undo.length) return; R = JSON.parse(undo.pop()); sel = Math.min(sel, R.length - 1); render(); save('Undone'); }
+
+v.addEventListener('timeupdate', () => {
+  timeEl.textContent = fmt(v.currentTime) + ' / ' + fmt(v.duration || 0);
+  head.style.left = (v.currentTime / (v.duration || 1) * 100) + '%';
+  if (stopAt !== null && v.currentTime >= stopAt) { v.pause(); stopAt = null; }
+});
+v.addEventListener('loadedmetadata', render);
+v.addEventListener('seeking', () => { if (stopAt !== null && (v.currentTime < R[sel]?.s - 0.5 || v.currentTime > stopAt)) stopAt = null; });
+bar.addEventListener('click', e => {
+  const t = (e.offsetX / bar.clientWidth) * (v.duration || 0);
+  const i = R.findIndex(r => t >= r.s && t <= r.e); if (i >= 0) select(i);
+  stopAt = null; v.currentTime = t;
+});
+document.getElementById('bPlay').onclick = playSel;
+document.getElementById('bStart').onclick = setStart;
+document.getElementById('bEnd').onclick = setEnd;
+document.getElementById('bNew').onclick = newHere;
+document.getElementById('bDel').onclick = del;
+document.getElementById('bDone').onclick = () => { window.__done = true; save(`Done ✓ ${R.length} rallies saved – tell Claude in the chat`); };
+
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key, step = e.shiftKey ? 5 : 1;
+  const map = {
+    ' ': () => { stopAt = null; v.paused ? v.play() : v.pause(); },
+    'ArrowLeft': () => { v.currentTime -= step; }, 'ArrowRight': () => { v.currentTime += step; },
+    ',': () => { v.pause(); v.currentTime -= 1 / 23.976; }, '.': () => { v.pause(); v.currentTime += 1 / 23.976; },
+    'j': () => { select(sel - 1); playSel(); }, 'k': () => { select(sel + 1); playSel(); },
+    'p': playSel, 'i': setStart, 'o': setEnd, 'n': newHere, 'z': doUndo,
+    'Backspace': del, 'Delete': del,
+  };
+  const f = map[k.length === 1 ? k.toLowerCase() : k];
+  if (f) { e.preventDefault(); f(); }
+});
+
+(async () => {
+  const stored = localStorage.getItem(KEY);
+  if (stored) { R = JSON.parse(stored).rallies; }
+  else { R = await (await fetch('guess.json')).json(); }
+  render(); save(`${R.length} rallies · click one to play it`);
+})();
+</script>
+</body>
+</html>

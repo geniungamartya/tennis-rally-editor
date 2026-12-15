@@ -1,0 +1,13 @@
+# videos, model weights and per-match data stay local
+*.mp4
+*.mov
+*.MOV
+*.wav
+*.pt
+work/
+output/
+review/match.mp4
+review/guess.json
+.venv/
+__pycache__/
+.DS_Store
