@@ -20,14 +20,15 @@ ap.add_argument("--min-dur", type=float, default=1.2)
 ap.add_argument("--rallies", default="work/rallies.json")
 ap.add_argument("--track", default="work/track.json")
 ap.add_argument("--aspect", default="4:5", help="output shape, e.g. 4:5 or 9:16")
-ap.add_argument("--crop-h", type=int, default=0, help="zoom: crop height in 4K pixels (default full 2160)")
-ap.add_argument("--crop-y", type=int, default=0, help="zoom: top of the crop in 4K pixels")
+ap.add_argument("--crop-h", type=int, default=0, help="zoom: crop height in source pixels (default full height)")
+ap.add_argument("--crop-y", type=int, default=0, help="zoom: top of the crop in source pixels")
 args = ap.parse_args()
 
-SW, SH = 3840, 2160
+SW, SH = map(int, subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=width,height", "-of", "csv=p=0", args.src]).decode().strip().split(",")[:2])
 AW, AH = map(int, args.aspect.split(":"))
 CH = args.crop_h or SH; CY = args.crop_y if args.crop_h else 0
-CW = int(round(CH * AW / AH / 2) * 2)  # crop window width (1728 px for 4:5 at full height)
+CW = int(round(CH * AW / AH / 2) * 2)  # crop window width (4:5 at full height: 1728 px in 4K, 864 px in 1080p)
 OH = int(round(1080 * AH / AW / 2) * 2)  # output height (1350 for 4:5)
 
 rallies = [r for r in json.load(open(args.rallies)) if r["end"] - r["start"] >= args.min_dur]

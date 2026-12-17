@@ -90,3 +90,18 @@ Each entry gives the decision, the options considered, why this one was chosen, 
 ### D14. Encoding
 - **Horizontal videos:** each rally is re-encoded with HEVC through VideoToolbox (hardware) at 30 Mb/s, and the pieces are then joined without re-encoding. Cutting without re-encoding was avoided because it can only cut at keyframes, which would make cuts land a second or more off.
 - **Vertical videos:** HEVC VideoToolbox 12 Mb/s, tagged `hvc1` so they play in Photos and QuickTime.
+
+### D15. Behind-the-baseline view: near-player serve + sound, no learned model
+- **Situation:**
+  - A new angle with no hand-marked rallies to learn from.
+  - The far player is too small for the pose model at 1080p.
+  - The near player's serve is unmistakable: arm up, followed within half a second by a loud hit.
+- **Chosen:** simple rules (`rally_near.py`), tuned using offsets measured from earlier reviews: you start a rally ~1 s before the first hit and end it ~1.5 s after the last.
+- **Outcome:** the guesses were a starting point. The review kept 59 of 82, so the rules guess too many rallies on this angle. The reviewed marks can now train `rally_detect.py`-style models for this view.
+
+### D16. Resolution-independent scripts
+- **Why:** the 1080p, 30 fps recordings broke the 4K/24 fps assumptions.
+- **Change:** scripts now read the size and frame rate with ffprobe, or from `work/meta.json`. Pixel thresholds tuned on 4K are scaled by width / 3840.
+
+### D17. Rallies-only video ordered longest first
+- **User request.** `make_cuts.py --order longest` sorts the segments by length. The no-dead-time video stays in match order.

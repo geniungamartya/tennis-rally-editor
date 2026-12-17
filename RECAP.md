@@ -40,6 +40,17 @@ It all runs on a MacBook Air M2 (16 GB) with no cloud services.
 - **Combined learned detector:** trained on the hand-marked 3:52 and applied to the rest.
 - **Camera:** follows the far player in a zoomed crop, because following the ball panned to empty court near the camera.
 
+### Matches 5–7 (IMG_8790, IMG_8802, IMG_8803, 16 Dec): behind the baseline
+- **A new angle:** behind the baseline, at 1080p and 30 fps instead of 4K and 24 fps. The scripts now read the video size and frame rate instead of assuming 4K.
+- **Sound:** only the near player's hits are clearly audible.
+- **New detector `rally_near.py`:**
+  - The near player's serve (arm up from pose, plus a hit within 0.8 s) always starts a new rally.
+  - Hits are grouped with a longer gap, because the far player's shots can be silent.
+  - Rallies the far player served start 2 s before the return.
+- **Review:** 82 guesses went into the review pages, and 59 rallies were kept after review (15, 22 and 22).
+- **The rallies-only video now plays the longest rally first** (`make_cuts.py --order longest`).
+- **Highlights:** rendered for IMG_8790 only. At 1080p, ball detection took about 6 minutes per minute of play, so the other two were skipped by choice.
+
 ## Results
 
 | Match | Recorded | Rallies | No dead time | Rallies only | Highlights |
@@ -48,6 +59,9 @@ It all runs on a MacBook Air M2 (16 GB) with no cloud services.
 | IMG_8440 | 06:47 | 25 (reviewed) | 5.8 min | 4.1 min | 8 longest rallies, ball-tracked |
 | IMG_8441 | 07:00 | reviewed | ✓ | ✓ | 8 longest rallies, ball-tracked |
 | IMG_8454 | 07:24 | 33 (8 reviewed + 25 auto) | 8.0 min | 6.0 min | 8 longest rallies, follows the far player |
+| IMG_8790 | 16 Dec 06:30 | 15 (reviewed) | 3.3 min | 2.3 min, longest first | 8 longest rallies, ball-tracked |
+| IMG_8802 | 16 Dec 06:51 | 22 (reviewed) | ✓ | 4.3 min, longest first | skipped |
+| IMG_8803 | 16 Dec 07:16 | 22 (reviewed) | ✓ | 5.7 min, longest first | skipped |
 
 How well the rally detection worked on the corner-view match (IMG_8454), checked against the hand-marked part:
 

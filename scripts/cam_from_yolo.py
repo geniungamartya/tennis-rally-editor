@@ -9,10 +9,17 @@ import json, os
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-W, H = 3840, 2160
-FPS = 24000 / 1001
-DUR = len(json.load(open("work/track.json"))["x"]) / json.load(open("work/track.json"))["fps"]
-CROP = float(os.environ.get("CROP_W", 1728)) / W  # crop width (4:5 of the full 2160 px height by default)
+# video size/rate: work/meta.json {w, h, fps, dur} if present (written at setup), else the original 4K/24 fps matches
+META = json.load(open("work/meta.json")) if os.path.exists("work/meta.json") else {}
+W, H = META.get("w", 3840), META.get("h", 2160)
+FPS = META.get("fps", 24000 / 1001)
+K = W / 3840  # pixel thresholds below were tuned on 4K
+if "dur" in META:
+    DUR = META["dur"]
+else:
+    DUR = len(json.load(open("work/track.json"))["x"]) / json.load(open("work/track.json"))["fps"]
+CROP = float(os.environ.get("CROP_W", H * 4 / 5)) / W  # crop width (4:5 of the full height by default)
+FEET_MIN = float(os.environ.get("FEET_MIN", 0.45))  # players count if their feet are below this fraction of the height
 
 import os
 recs = sorted((json.loads(l) for l in open("work/yolo.jsonl")), key=lambda r: r["t"])
@@ -25,7 +32,7 @@ if os.path.exists("work/yolo_tile.jsonl"):
         best = min([j for j in (i - 1, i) if 0 <= j < len(rt)], key=lambda j: abs(rt[j] - q["t"]), default=None)
         if best is not None and abs(rt[best] - q["t"]) < 0.045:
             r = recs[best]
-            r["b"] += [b for b in q["b"] if all(abs(b[0] - c[0]) > 15 or abs(b[1] - c[1]) > 15 for c in r["b"])]
+            r["b"] += [b for b in q["b"] if all(abs(b[0] - c[0]) > 15 * K or abs(b[1] - c[1]) > 15 * K for c in r["b"])]
 ts = np.array([r["t"] for r in recs])
 
 
@@ -46,9 +53,9 @@ for i, r in enumerate(recs):
             dt = t - tr["t"][-1]
             px, py = tr["x"][-1] + tr["vx"] * dt, tr["y"][-1] + tr["vy"] * dt
             d = np.hypot(b[0] - px, b[1] - py)
-            gate = 2600 * dt + 60 if len(tr["t"]) == 1 else 250 * dt + 80 + 0.5 * np.hypot(tr["vx"], tr["vy"]) * dt
+            gate = K * (2600 * dt + 60) if len(tr["t"]) == 1 else K * (250 * dt + 80) + 0.5 * np.hypot(tr["vx"], tr["vy"]) * dt
             if d < gate:
-                pairs.append((d - 200 * b[4], ci, ti))
+                pairs.append((d - 200 * K * b[4], ci, ti))
     uc, ut = set(), set()
     for _, ci, ti in sorted(pairs):
         if ci in uc or ti in ut:
@@ -68,7 +75,7 @@ flights = []
 for tr in done:
     xs, ys = np.array(tr["x"]), np.array(tr["y"])
     span = np.hypot(xs.max() - xs.min(), ys.max() - ys.min())
-    if (len(xs) >= 3 and span > 120) or (len(xs) == 2 and span > 150 and max(tr["c"]) > 0.3):
+    if (len(xs) >= 3 and span > 120 * K) or (len(xs) == 2 and span > 150 * K and max(tr["c"]) > 0.3):
         flights.append(tr)
 
 # ball x per YOLO sample (prefer the flight with highest total confidence)
@@ -76,7 +83,7 @@ bx = np.full(len(recs), np.nan); score = np.zeros(len(recs))
 tindex = {t: i for i, t in enumerate(ts)}
 for tr in flights:
     span = np.ptp(tr["x"]) + np.ptp(tr["y"])
-    s = sum(tr["c"]) * (1 + span / 400)  # long fast flights beat jittery short ones (rackets, heads)
+    s = sum(tr["c"]) * (1 + span / (400 * K))  # long fast flights beat jittery short ones (rackets, heads)
     for t, x in zip(tr["t"], tr["x"]):
         i = tindex[t]
         if s > score[i]:
@@ -90,7 +97,7 @@ def players(r):
     out = []
     for x, y, w, h, c in r["p"]:
         fy = y + h / 2
-        if fy > 0.45 * H and h > 0.06 * H and not off_court(x, fy):
+        if fy > FEET_MIN * H and h > float(os.environ.get("MIN_H", 0.06)) * H and not off_court(x, fy):
             out.append(x / W)
     return out
 
@@ -117,11 +124,14 @@ ok = ~np.isnan(cam)
 cam_i = np.interp(ts, ts[ok], cam[ok])
 
 # ---- resample to video frame rate; outside analysed windows use the old player-motion track ----
-P = json.load(open("work/track.json"))
-pl = np.array(P.get("centroid", P["x"]))
 N = int(DUR * FPS) + 1
 tf = np.arange(N) / FPS
-fallback = np.interp(tf, np.arange(len(pl)) / P["fps"], pl)
+if os.path.exists("work/track.json"):
+    P = json.load(open("work/track.json"))
+    pl = np.array(P.get("centroid", P["x"]))
+    fallback = np.interp(tf, np.arange(len(pl)) / P["fps"], pl)
+else:  # no motion track: hold the nearest AI camera position
+    fallback = np.interp(tf, ts[~np.isnan(cam)], cam[~np.isnan(cam)])
 x = fallback.copy()
 covered = np.zeros(N, bool)
 # windows = runs of YOLO samples with spacing < 0.2 s

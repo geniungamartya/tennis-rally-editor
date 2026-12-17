@@ -2,7 +2,7 @@
 
 Usage: python yolo_detect.py SRC [--every 2] [--pad 5]
 Appends to work/yolo.jsonl: {"t": seconds, "p": [[x,y,w,h,conf],...], "b": [[x,y,w,h,conf],...]}
-(pixel coords in the 3840x2160 frame). Already-processed times are skipped, so it can resume.
+(pixel coords in the source frame). Already-processed times are skipped, so it can resume.
 """
 import argparse, json, os, subprocess
 import numpy as np
@@ -18,10 +18,14 @@ ap.add_argument("--out", default="work/yolo.jsonl")
 ap.add_argument("--no-tile", action="store_true", help="skip the zoomed far-court pass (faster)")
 args = ap.parse_args()
 
-W, H = 3840, 2160
-FPS = 24000 / 1001
+_pr = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height,r_frame_rate", "-of", "csv=p=0", args.src]).decode().strip().split(",")
+W, H = int(_pr[0]), int(_pr[1]); _a, _b = map(int, _pr[2].split("/")); FPS = _a / _b
 out_path = args.out
-TX0, TY0, TX1, TY1 = 0, 760, 2304, 1400  # far side of our court, zoomed 2x
+_tf = [float(v) for v in os.environ.get("TILE", "0,0.352,0.6,0.648").split(",")]  # far court, fractions of the frame
+TX0, TY0, TX1, TY1 = int(_tf[0] * W), int(_tf[1] * H), int(_tf[2] * W), int(_tf[3] * H)
+IMGSZ_FULL = int(round(W * 2 / 3 / 32) * 32) if W >= 3000 else 2560  # 4K: 2560; 1080p: upscale 1.33x for the small ball
+IMGSZ_TILE = int(round((TX1 - TX0) * 1.5 / 32) * 32) if W >= 3000 else int(round((TX1 - TX0) * 2 / 32) * 32)
 done = set()
 if os.path.exists(out_path):
     for line in open(out_path):
@@ -58,9 +62,9 @@ for s, e in wins:
         batch.append(np.frombuffer(b, np.uint8).reshape(H, W, 3)); times.append(t)
         if len(batch) == 1:
             full = [None] * len(batch) if args.tile_only else model.predict(
-                batch, imgsz=2560, conf=0.03, classes=[0, 32], device="mps", verbose=False)
+                batch, imgsz=IMGSZ_FULL, conf=0.03, classes=[0, 32], device="mps", verbose=False)
             tiles = [None] * len(batch) if args.no_tile else model.predict(
-                [im[TY0:TY1, TX0:TX1] for im in batch], imgsz=3456, conf=0.03, classes=[32], device="mps", verbose=False)
+                [im[TY0:TY1, TX0:TX1] for im in batch], imgsz=IMGSZ_TILE, conf=0.03, classes=[32], device="mps", verbose=False)
             for t_, r, tr in zip(times, full, tiles):
                 rec = {"t": t_, "p": [], "b": []}
                 if r is not None:

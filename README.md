@@ -55,7 +55,9 @@ All scripts read and write a `work/` folder in the directory they run from, so u
 | `ball_flights.py` | Links ball detections into moving flights |
 | `pose_events.py` | Turns keypoints into far-player signals: serve, swing, movement, presence |
 | `hit_features.py` | Sound features per hit (loudness, crispness, timing) |
-| `rally_detect.py` | Combined rally detector, trained on the rallies you've already marked |
+| `rally_detect.py` | Combined rally detector, trained on the rallies you've already marked (corner view) |
+| `near_pose.py` | Near-player signals (serve, swing) when the camera is behind the baseline |
+| `rally_near.py` | Rally guesses for the behind-baseline view: sound hits + near-player serves |
 | `make_cuts.py` | Cuts and joins rallies with ffmpeg |
 | `yolo_detect.py` | Full-resolution ball + player detection inside the rallies (with optional zoomed far-court pass) |
 | `cam_from_yolo.py` | Camera path that follows the ball |
@@ -89,6 +91,113 @@ python make_vertical.py IMG_1234.MOV out/3_highlights_4x5.mp4 --rallies work/ral
 ```
 
 For a corner camera angle, replace step 1 with the combined detector (see below), and use `cam_far_player.py` for the camera (`--track work/cam_far.json --crop-h 1200 --crop-y 500`).
+
+---
+
+## Code map: how to read the code
+
+Every script is a **standalone step**. Scripts don't call each other; they pass data through files in `work/` (and `review/`). Only three small helper modules are imported by other scripts. To follow the code, read the diagrams below in order: the data flow first, then the imports, then the suggested reading order.
+
+### 1. Data flow: which script reads and writes which file
+
+Boxes are scripts, rounded boxes are data files. Arrows show "is read by" / "writes".
+
+```mermaid
+flowchart LR
+    SRC[/"match video<br/>IMG_xxxx.MOV"/]
+
+    subgraph AUDIO["① Sound"]
+        DH["detect_hits.py"]
+        HF["hit_features.py"]
+    end
+    subgraph VISION["② AI detection (YOLO11)"]
+        YL["yolo_light.py<br/><i>1080p, people + ball</i>"]
+        YP["yolo_pose.py<br/><i>17 body keypoints</i>"]
+        YD["yolo_detect.py<br/><i>full-res ball + people, in rallies</i>"]
+    end
+    subgraph RALLY["③ Rally detection"]
+        RD["rally_detect.py<br/><i>corner view, learns from your marks</i>"]
+        RN["rally_near.py<br/><i>behind-baseline view</i>"]
+    end
+    subgraph REVIEW["④ You review"]
+        RV["review/index.html<br/>+ serve.py"]
+    end
+    subgraph CAMERA["⑤ Vertical camera path"]
+        CY["cam_from_yolo.py<br/><i>follow the ball</i>"]
+        CF["cam_far_player.py<br/><i>follow far player</i>"]
+    end
+    subgraph RENDER["⑥ Render"]
+        MC["make_cuts.py"]
+        MV["make_vertical.py"]
+    end
+
+    SRC -->|ffmpeg audio| WAV(["work/audio.wav"])
+    WAV --> DH --> HITS(["work/hits.json"]) & RAL(["work/rallies.json"])
+    HITS --> HF --> FEATS(["work/hit_feats.npz"])
+
+    SRC --> YL --> YLJ(["work/yl.jsonl"])
+    SRC --> YP --> POSE(["work/pose.jsonl"])
+    SRC --> YD --> YOLO(["work/yolo.jsonl"])
+
+    HITS & FEATS & YLJ & POSE --> RD
+    HITS & POSE --> RN
+    RAL --> GUESS
+    RD & RN --> GUESS(["review/guess.json"])
+    GUESS --> RV --> MARKS(["work/rallies_reviewed.json"])
+    MARKS -.->|limits the slow pass| YD
+
+    YOLO --> CY --> CAM(["work/cam_ai.json"])
+    POSE --> CF --> CAMF(["work/cam_far.json"])
+
+    MARKS --> MC --> OUT1[/"1_no_dead_time.mp4<br/>2_rallies_only.mp4"/]
+    MARKS & CAM & CAMF --> MV --> OUT2[/"3_highlights_4x5.mp4"/]
+```
+
+### 2. Imports: the only code shared between scripts
+
+```mermaid
+flowchart LR
+    PE["pose_events.py<br/><code>pose_series()</code><br/><i>far player: serve, swing, presence</i>"]
+    NP["near_pose.py<br/><code>near_series()</code><br/><i>near player: serve, swing</i>"]
+    BF["ball_flights.py<br/><code>flights()</code><br/><i>link ball detections into flights</i>"]
+
+    PE --> RD["rally_detect.py"]
+    BF --> RD
+    PE --> CF["cam_far_player.py"]
+    NP --> RN["rally_near.py"]
+```
+
+`cam_from_yolo.py` has its own copy of the flight-linking logic. It runs on full-resolution detections and also builds the camera path, so its thresholds differ from `ball_flights.py`.
+
+### 3. Which scripts run for which camera angle
+
+```mermaid
+flowchart TD
+    Q{"Where is the camera?"}
+    Q -->|"side-on / high"| A["detect_hits.py → review → make_cuts.py<br/>yolo_detect.py → cam_from_yolo.py → make_vertical.py"]
+    Q -->|"corner, only far player visible"| B["detect_hits.py + yolo_light.py + yolo_pose.py + hit_features.py<br/>→ rally_detect.py (learns from your first marks) → review<br/>cam_far_player.py → make_vertical.py --crop-h/--crop-y"]
+    Q -->|"behind the baseline"| C["detect_hits.py + yolo_pose.py → rally_near.py → review<br/>yolo_detect.py → cam_from_yolo.py → make_vertical.py"]
+```
+
+### 4. Suggested reading order
+
+| # | File | Why read it here |
+|---|---|---|
+| 1 | `detect_hits.py` | The simplest complete idea: sound → hits → rallies (~60 lines) |
+| 2 | `make_cuts.py` | How rallies become a video with ffmpeg; `--order longest` sorts the rallies-only cut |
+| 3 | `review/index.html` | The page you mark rallies in; `guess.json` in, browser `localStorage` out |
+| 4 | `yolo_detect.py` | The pattern every AI script uses: ffmpeg pipes raw frames → YOLO on the GPU → one JSON line per frame |
+| 5 | `cam_from_yolo.py` | Ball flights + the camera path (the most involved logic) |
+| 6 | `make_vertical.py` | Camera path → moving crop with ffmpeg `sendcmd` |
+| 7 | `pose_events.py` / `near_pose.py` | Turning 17 keypoints into "serve", "swing", "left the frame" |
+| 8 | `rally_near.py` | Simple rules combining hits and serves |
+| 9 | `rally_detect.py` | The learned detector: features → logistic regression → rules |
+
+**Conventions used everywhere:**
+- Run each script **from the match folder**. Paths like `work/...` are relative to it.
+- Times are **seconds from the start of the video**.
+- Pixel coordinates are in the **source video's frame**. `work/meta.json` (`w`, `h`, `fps`, `dur`) tells the camera script the size; without it, it assumes 4K at 24 fps.
+- Camera paths store `x` as a **fraction of the frame width** (0–1), one value per video frame.
 
 ---
 
